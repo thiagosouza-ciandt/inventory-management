@@ -1,8 +1,9 @@
 from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from typing import List, Optional
-from pydantic import BaseModel
-from mock_data import inventory_items, orders, demand_forecasts, backlog_items, spending_summary, monthly_spending, category_spending, recent_transactions, purchase_orders
+from pydantic import BaseModel, Field
+from mock_data import inventory_items, orders, demand_forecasts, backlog_items, spending_summary, monthly_spending, category_spending, recent_transactions, purchase_orders, restocking_orders, save_restocking_orders
+from datetime import date, timedelta
 
 app = FastAPI(title="Factory Inventory Management System")
 
@@ -89,6 +90,32 @@ class DemandForecast(BaseModel):
     forecasted_demand: int
     trend: str
     period: str
+    unit_cost: float
+    lead_time_days: int
+
+class RestockLine(BaseModel):
+    item_sku: str
+    quantity: int = Field(gt=0)
+
+class CreateRestockingOrderRequest(BaseModel):
+    # min_length=1: an empty order is rejected with 422
+    items: List[RestockLine] = Field(min_length=1)
+
+class RestockingOrderLine(BaseModel):
+    item_sku: str
+    item_name: str
+    quantity: int
+    unit_cost: float
+    line_total: float
+
+class RestockingOrder(BaseModel):
+    id: str
+    created_date: str
+    items: List[RestockingOrderLine]
+    total_cost: float
+    lead_time_days: int
+    expected_delivery_date: str
+    status: str
 
 class BacklogItem(BaseModel):
     id: str
@@ -165,6 +192,55 @@ def get_order(order_id: str):
 def get_demand_forecasts():
     """Get demand forecasts"""
     return demand_forecasts
+
+@app.post("/api/restocking-orders", response_model=RestockingOrder, status_code=201)
+def create_restocking_order(request: CreateRestockingOrderRequest):
+    """Submit a restocking order.
+
+    Prices and lead times are looked up on the server from the demand
+    forecasts; any client-side figures are ignored. The order's lead time is
+    the longest lead time of its lines, because the whole order ships together.
+    """
+    forecasts_by_sku = {f["item_sku"]: f for f in demand_forecasts}
+
+    lines = []
+    for line in request.items:
+        forecast = forecasts_by_sku.get(line.item_sku)
+        if forecast is None:
+            raise HTTPException(
+                status_code=404,
+                detail=f"No demand forecast found for SKU {line.item_sku}"
+            )
+        unit_cost = float(forecast["unit_cost"])
+        lines.append({
+            "item_sku": line.item_sku,
+            "item_name": forecast["item_name"],
+            "quantity": line.quantity,
+            "unit_cost": unit_cost,
+            "line_total": round(unit_cost * line.quantity, 2),
+        })
+
+    lead_time_days = max(forecasts_by_sku[l["item_sku"]]["lead_time_days"] for l in lines)
+    today = date.today()
+
+    order = {
+        "id": f"RO-{len(restocking_orders) + 1:04d}",
+        "created_date": today.isoformat(),
+        "items": lines,
+        "total_cost": round(sum(l["line_total"] for l in lines), 2),
+        "lead_time_days": lead_time_days,
+        "expected_delivery_date": (today + timedelta(days=lead_time_days)).isoformat(),
+        "status": "Submitted",
+    }
+
+    restocking_orders.append(order)
+    save_restocking_orders()
+    return order
+
+@app.get("/api/restocking-orders", response_model=List[RestockingOrder])
+def get_restocking_orders():
+    """List submitted restocking orders, newest first."""
+    return sorted(restocking_orders, key=lambda o: o["id"], reverse=True)
 
 @app.get("/api/backlog", response_model=List[BacklogItem])
 def get_backlog():
