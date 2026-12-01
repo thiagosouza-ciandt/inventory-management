@@ -35,5 +35,19 @@ recent_transactions = load_json_file('transactions.json')
 # Load purchase orders
 purchase_orders = load_json_file('purchase_orders.json')
 
+# Restocking orders submitted from the Restocking tab are persisted to this file.
+# Tests override RESTOCKING_ORDERS_PATH so they never touch the real data file.
+RESTOCKING_ORDERS_PATH = os.path.join(DATA_DIR, 'restocking_orders.json')
+restocking_orders = load_json_file('restocking_orders.json')
+
+def save_restocking_orders():
+    """Write restocking orders to disk atomically (temp file, then rename)
+    so a crash mid-write cannot leave a truncated JSON file behind."""
+    tmp_path = RESTOCKING_ORDERS_PATH + '.tmp'
+    with open(tmp_path, 'w') as f:
+        json.dump(restocking_orders, f, indent=2)
+        f.write('\n')
+    os.replace(tmp_path, RESTOCKING_ORDERS_PATH)
+
 # All data is now loaded from JSON files in the data/ directory
 # This allows for easier maintenance and updates of the sample data
